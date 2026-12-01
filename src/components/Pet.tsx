@@ -17,32 +17,41 @@ interface Props {
  *
  * Dragging: `data-tauri-drag-region` alone does NOT work here — clicks
  * land on the child <svg>, which is not a drag region, so the window
- * never moved (user-reported bug). Instead, pointerdown explicitly
- * calls the native `startDragging()`. A real drag (>6px of movement)
- * suppresses the click that follows it, so dragging the pet around
- * does not also pop the panel open.
+ * never moved (user-reported bug). The native `startDragging()` is
+ * therefore called by hand, but ONLY once the pointer has actually
+ * moved past a 6px threshold: on Windows, `startDragging()` enters the
+ * OS move loop on pointerdown and swallows the pointerup, so the DOM
+ * click never fires and the panel could not be opened by clicking at
+ * all (user-reported on Windows, 2026-12-01). A plain click never
+ * starts a drag, so it stays a click on every platform; a real drag
+ * (>6px) still suppresses the click that follows it.
  */
 export default function Pet({ bubble, urgentCount, mood, onClick, onDoubleClick }: Props) {
   const downAt = useRef<{ x: number; y: number } | null>(null);
   const dragged = useRef(false);
+  const dragStarted = useRef(false);
 
-  async function startDrag(e: React.PointerEvent) {
+  function noteDown(e: React.PointerEvent) {
     if (e.button !== 0) return;
     downAt.current = { x: e.clientX, y: e.clientY };
     dragged.current = false;
+    dragStarted.current = false;
+  }
+
+  async function trackMove(e: React.PointerEvent) {
+    if (!downAt.current) return;
+    const dx = e.clientX - downAt.current.x;
+    const dy = e.clientY - downAt.current.y;
+    if (Math.hypot(dx, dy) <= 6) return;
+    dragged.current = true;
+    if (dragStarted.current) return;
+    dragStarted.current = true;
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       await getCurrentWindow().startDragging();
     } catch {
       // browser dev mode: no window to drag, ignore
     }
-  }
-
-  function trackMove(e: React.PointerEvent) {
-    if (!downAt.current) return;
-    const dx = e.clientX - downAt.current.x;
-    const dy = e.clientY - downAt.current.y;
-    if (Math.hypot(dx, dy) > 6) dragged.current = true;
   }
 
   const fur = "#dfa860";
@@ -115,11 +124,12 @@ export default function Pet({ bubble, urgentCount, mood, onClick, onDoubleClick 
     <div
       className="pet"
       title="拖动移动 · 单击打开面板 · 文件拖到我身上就能识别"
-      onPointerDown={startDrag}
+      onPointerDown={noteDown}
       onPointerMove={trackMove}
       onClick={() => {
         if (!dragged.current) onClick();
         dragged.current = false;
+        dragStarted.current = false;
         downAt.current = null;
       }}
       onDoubleClick={() => {
